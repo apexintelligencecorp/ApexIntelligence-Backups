@@ -1,0 +1,114 @@
+
+name: ApexIntelligence - BR-01C Connectivity Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  connectivity-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Verify PostgreSQL client
+        run: psql --version
+
+      - name: Test read-only Supabase connection
+        shell: bash
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+          PGCONNECT_TIMEOUT: "15"
+          PGSSLMODE: require
+
+        run: |
+          set -euo pipefail
+
+          if [ -z "${SUPABASE_DB_URL:-}" ]; then
+            echo "FAIL: Database connection secret missing."
+            exit 1
+          fi
+
+          echo "BR-01C: Starting connectivity test."
+
+          if psql "$SUPABASE_DB_URL" \
+            -X \
+            --no-password \
+            --set=ON_ERROR_STOP=1 \
+            --quiet \
+            > "$RUNNER_TEMP/connectivity-result.txt" \
+            2> "$RUNNER_TEMP/connectivity-error.txt" <<'SQL'
+          BEGIN TRANSACTION
+            ISOLATION LEVEL REPEATABLE READ
+            READ ONLY;
+
+          SET LOCAL statement_timeout = '15s';
+          SET LOCAL lock_timeout = '5s';
+          SET LOCAL TimeZone = 'UTC';
+
+          DO $check$
+          BEGIN
+            IF current_setting('transaction_read_only') <> 'on' THEN
+              RAISE EXCEPTION 'Read-only verification failed';
+            END IF;
+
+            IF NOT EXISTS (
+              SELECT 1
+              FROM pg_catalog.pg_stat_ssl
+              WHERE pid = pg_backend_pid()
+                AND ssl = true
+            ) THEN
+              RAISE EXCEPTION 'Backend SSL verification failed';
+            END IF;
+
+            IF to_regclass('public.simulated_portfolios') IS NULL
+              OR to_regclass(
+                'public.simulated_investment_transactions'
+              ) IS NULL THEN
+              RAISE EXCEPTION 'Expected tables missing';
+            END IF;
+          END;
+          $check$;
+
+          SELECT
+            current_database() AS database_name,
+            current_setting('server_version') AS server_version,
+            current_setting('transaction_read_only') AS read_only,
+            current_setting('transaction_isolation') AS isolation;
+
+          SELECT
+            count(*) AS portfolio_count
+          FROM public.simulated_portfolios;
+
+          SELECT
+            count(*) AS transaction_count
+          FROM public.simulated_investment_transactions;
+
+          SELECT
+            count(*) AS identity_administrator_count
+          FROM public.reconciliation_identity_administrators;
+
+          SELECT
+            ssl AS backend_ssl_enabled,
+            version AS backend_tls_version
+          FROM pg_catalog.pg_stat_ssl
+          WHERE pid = pg_backend_pid();
+
+          ROLLBACK;
+          SQL
+          then
+            cat "$RUNNER_TEMP/connectivity-result.txt"
+            echo "BR-01C: CONNECTIVITY_TEST_PASS"
+          else
+            echo "BR-01C: CONNECTIVITY_TEST_FAIL"
+            echo "Connection or verification failed."
+            exit 1
+          fi
+
+      - name: Remove temporary diagnostic files
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/connectivity-result.txt"
+          rm -f "$RUNNER_TEMP/connectivity-error.txt"
