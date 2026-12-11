@@ -1,0 +1,93 @@
+
+name: ApexIntelligence - BR-02C Backup Tool Test
+
+# Version 1.0
+# PostgreSQL backup and restore utility verification
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backup-tool-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Identify existing PostgreSQL utilities
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          echo "ApexIntelligence BR-02C v1.0"
+
+          echo "STEP 1: Default PostgreSQL utilities"
+
+          for TOOL in psql pg_dump pg_restore pg_dumpall; do
+            if command -v "$TOOL" > /dev/null 2>&1; then
+              "$TOOL" --version
+            else
+              echo "NOT AVAILABLE: $TOOL"
+            fi
+          done
+
+          echo "STEP 2: Installed PostgreSQL versions"
+
+          if [ -d /usr/lib/postgresql ]; then
+            ls -1 /usr/lib/postgresql
+          else
+            echo "No version-specific directories found."
+          fi
+
+      - name: Prepare PostgreSQL 17 client utilities
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          PG17="/usr/lib/postgresql/17/bin"
+
+          if [ ! -x "$PG17/pg_dump" ] || \
+             [ ! -x "$PG17/pg_restore" ] || \
+             [ ! -x "$PG17/pg_dumpall" ] || \
+             [ ! -x "$PG17/psql" ]; then
+
+            echo "Installing PostgreSQL 17 client utilities."
+            sudo apt-get update
+            sudo apt-get install -y postgresql-client-17
+
+          else
+            echo "PostgreSQL 17 utilities already available."
+          fi
+
+      - name: Verify PostgreSQL 17 backup and restore tools
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          PG17="/usr/lib/postgresql/17/bin"
+
+          echo "STEP 3: PostgreSQL 17 version verification"
+
+          for TOOL in psql pg_dump pg_restore pg_dumpall; do
+
+            if [ ! -x "$PG17/$TOOL" ]; then
+              echo "FAIL: $TOOL is unavailable."
+              exit 1
+            fi
+
+            VERSION=$("$PG17/$TOOL" --version)
+            echo "$VERSION"
+
+            if ! echo "$VERSION" | grep -Eq '\(PostgreSQL\) 17(\.|$)'; then
+              echo "FAIL: Incorrect major version for $TOOL."
+              exit 1
+            fi
+
+            echo "PASS: $TOOL major version 17."
+
+          done
+
+          echo "PASS: PostgreSQL 17 client utilities verified."
+          echo "BR-02C: BACKUP_TOOL_VERSION_TEST_PASS"
