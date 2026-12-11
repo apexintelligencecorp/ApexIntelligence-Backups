@@ -1,6 +1,9 @@
 
 name: ApexIntelligence - BR-01C Connectivity Test
 
+# Version 1.2
+# Independent DNS, TCP, authentication and read-only checks
+
 on:
   workflow_dispatch:
 
@@ -16,82 +19,95 @@ jobs:
       - name: Verify PostgreSQL client
         run: psql --version
 
-      - name: Diagnose Supabase connectivity
+      - name: Diagnose Supabase connectivity v1.2
         shell: bash
         env:
-          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
-          PGCONNECT_TIMEOUT: "15"
+          PGPASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+          PGHOST: aws-1-ap-northeast-1.pooler.supabase.com
+          PGPORT: "5432"
+          PGUSER: postgres.djisafpdnlxviejxanhg
+          PGDATABASE: postgres
           PGSSLMODE: require
-          PGOPTIONS: "-c default_transaction_read_only=on -c statement_timeout=15000"
+          PGCONNECT_TIMEOUT: "15"
 
         run: |
           set -euo pipefail
+          umask 077
 
-          ERROR_FILE="$RUNNER_TEMP/connectivity-error.txt"
-          RESULT_FILE="$RUNNER_TEMP/connectivity-result.txt"
+          ERROR_FILE=$(mktemp)
+          RESULT_FILE=$(mktemp)
 
           trap 'rm -f "$ERROR_FILE" "$RESULT_FILE"' EXIT
 
-          if [ -z "${SUPABASE_DB_URL:-}" ]; then
-            echo "FAIL: GitHub secret missing."
+          echo "ApexIntelligence BR-01C v1.2"
+          echo "Starting connectivity diagnostics."
+
+          echo "STEP 1: Secret availability"
+
+          if [ -z "${PGPASSWORD:-}" ]; then
+            echo "FAIL: Database password secret is missing."
             exit 1
           fi
 
-          echo "PASS: GitHub secret is available."
+          echo "PASS: Database password secret is available."
 
-          if [[ "$SUPABASE_DB_URL" == *"[YOUR-DATABASE-PASSWORD]"* ]]; then
-            echo "FAIL: Password placeholder not replaced."
+          echo "STEP 2: DNS resolution"
+
+          if timeout 20 getent ahostsv4 "$PGHOST" > /dev/null 2>&1; then
+            echo "PASS: DNS hostname resolution."
+          else
+            echo "FAIL: DNS hostname resolution."
             exit 1
           fi
 
-          echo "Testing basic database connectivity."
+          echo "STEP 3: TCP connectivity"
 
-          if psql "$SUPABASE_DB_URL" \
-            -X \
-            --no-password \
+          if timeout 15 bash -c 'echo > /dev/tcp/$PGHOST/$PGPORT' > /dev/null 2>&1; then
+            echo "PASS: TCP port 5432 is reachable."
+          else
+            echo "FAIL: TCP port 5432 is unreachable."
+            exit 1
+          fi
+
+          echo "STEP 4: PostgreSQL authentication and TLS"
+
+          if psql -X -w \
             --set=ON_ERROR_STOP=1 \
             --tuples-only \
             --no-align \
             --command="SELECT 1;" \
-            > "$RESULT_FILE" \
-            2> "$ERROR_FILE"
-          then
-            echo "PASS: Database connection established."
-          else
-            echo "FAIL: Basic database connection."
+            > "$RESULT_FILE" 2> "$ERROR_FILE"; then
 
-            if grep -Eqi 'password authentication failed|authentication failed|SASL authentication' "$ERROR_FILE"; then
+            echo "PASS: PostgreSQL connection and authentication."
+            echo "PASS: Connection established with SSL required."
+
+          else
+
+            echo "FAIL: PostgreSQL connection."
+
+            if grep -Eqi 'password authentication failed|authentication failed|SASL' "$ERROR_FILE"; then
               echo "DIAGNOSTIC: Authentication failure."
             elif grep -Eqi 'tenant or user not found' "$ERROR_FILE"; then
-              echo "DIAGNOSTIC: Pooler username or project reference incorrect."
-            elif grep -Eqi 'invalid percent|invalid URI|invalid connection|invalid integer|missing.*=' "$ERROR_FILE"; then
-              echo "DIAGNOSTIC: Connection string formatting error."
-            elif grep -Eqi 'could not translate host|name or service not known' "$ERROR_FILE"; then
-              echo "DIAGNOSTIC: Hostname or DNS failure."
+              echo "DIAGNOSTIC: Pooler username or project reference failure."
+            elif grep -Eqi 'SSL|TLS|certificate' "$ERROR_FILE"; then
+              echo "DIAGNOSTIC: SSL or TLS failure."
             elif grep -Eqi 'timeout|timed out' "$ERROR_FILE"; then
               echo "DIAGNOSTIC: Connection timeout."
-            elif grep -Eqi 'SSL|TLS|certificate' "$ERROR_FILE"; then
-              echo "DIAGNOSTIC: SSL or TLS connection error."
             elif grep -Eqi 'connection refused|network is unreachable' "$ERROR_FILE"; then
               echo "DIAGNOSTIC: Network connection failure."
             else
-              echo "DIAGNOSTIC: Unclassified connection error."
+              echo "DIAGNOSTIC: Unclassified PostgreSQL connection failure."
             fi
 
             exit 1
           fi
 
-          echo "Testing read-only database verification."
+          echo "STEP 5: Read-only database verification"
 
-          if psql "$SUPABASE_DB_URL" \
-            -X \
-            --no-password \
+          if psql -X -w \
             --set=ON_ERROR_STOP=1 \
-            > "$RESULT_FILE" \
-            2> "$ERROR_FILE" <<'SQL'
-          BEGIN TRANSACTION
-            ISOLATION LEVEL REPEATABLE READ
-            READ ONLY;
+            > "$RESULT_FILE" 2> "$ERROR_FILE" <<'SQL'
+          BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;
 
           SET LOCAL statement_timeout = '15s';
           SET LOCAL lock_timeout = '5s';
@@ -122,19 +138,9 @@ jobs:
           SQL
           then
             cat "$RESULT_FILE"
+            echo "PASS: Read-only database verification."
             echo "BR-01C: CONNECTIVITY_TEST_PASS"
           else
-            echo "FAIL: Database verification."
-
-            if grep -Eqi 'does not exist' "$ERROR_FILE"; then
-              echo "DIAGNOSTIC: Expected database object missing."
-            elif grep -Eqi 'permission denied' "$ERROR_FILE"; then
-              echo "DIAGNOSTIC: Database permission failure."
-            elif grep -Eqi 'timeout|timed out' "$ERROR_FILE"; then
-              echo "DIAGNOSTIC: Database verification timeout."
-            else
-              echo "DIAGNOSTIC: Unclassified SQL verification error."
-            fi
-
+            echo "FAIL: Read-only database verification."
             exit 1
           fi
