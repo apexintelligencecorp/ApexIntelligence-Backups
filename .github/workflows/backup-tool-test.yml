@@ -1,8 +1,8 @@
 
 name: ApexIntelligence - BR-02C Backup Tool Test
 
-# Version 1.0
-# PostgreSQL backup and restore utility verification
+# Version 1.1
+# PostgreSQL 17 utilities with official repository fallback
 
 on:
   workflow_dispatch:
@@ -12,18 +12,21 @@ permissions:
 
 jobs:
   backup-tool-test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
 
     steps:
-      - name: Identify existing PostgreSQL utilities
+      - name: Identify runner and PostgreSQL utilities
         shell: bash
         run: |
           set -euo pipefail
 
-          echo "ApexIntelligence BR-02C v1.0"
+          echo "ApexIntelligence BR-02C v1.1"
 
-          echo "STEP 1: Default PostgreSQL utilities"
+          echo "STEP 1: Runner operating system"
+          cat /etc/os-release
+
+          echo "STEP 2: Default PostgreSQL utilities"
 
           for TOOL in psql pg_dump pg_restore pg_dumpall; do
             if command -v "$TOOL" > /dev/null 2>&1; then
@@ -33,12 +36,10 @@ jobs:
             fi
           done
 
-          echo "STEP 2: Installed PostgreSQL versions"
+          echo "Installed PostgreSQL versions:"
 
           if [ -d /usr/lib/postgresql ]; then
             ls -1 /usr/lib/postgresql
-          else
-            echo "No version-specific directories found."
           fi
 
       - name: Prepare PostgreSQL 17 client utilities
@@ -48,18 +49,35 @@ jobs:
 
           PG17="/usr/lib/postgresql/17/bin"
 
-          if [ ! -x "$PG17/pg_dump" ] || \
-             [ ! -x "$PG17/pg_restore" ] || \
-             [ ! -x "$PG17/pg_dumpall" ] || \
-             [ ! -x "$PG17/psql" ]; then
+          if [ -x "$PG17/pg_dump" ] && \
+             [ -x "$PG17/pg_restore" ] && \
+             [ -x "$PG17/pg_dumpall" ] && \
+             [ -x "$PG17/psql" ]; then
 
-            echo "Installing PostgreSQL 17 client utilities."
-            sudo apt-get update
-            sudo apt-get install -y postgresql-client-17
+            echo "PASS: PostgreSQL 17 utilities already available."
+            exit 0
 
-          else
-            echo "PostgreSQL 17 utilities already available."
           fi
+
+          echo "STEP 3: Configure official PostgreSQL repository"
+
+          sudo install -d -m 0755 /usr/share/postgresql-common/pgdg
+
+          sudo curl --fail --silent --show-error --location \
+            https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+            --output /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc
+
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt noble-pgdg main" \
+            | sudo tee /etc/apt/sources.list.d/pgdg.list > /dev/null
+
+          sudo apt-get update
+
+          echo "STEP 4: Install PostgreSQL 17 client utilities"
+
+          sudo apt-get install -y --no-install-recommends \
+            postgresql-client-17
+
+          echo "PASS: PostgreSQL 17 installation completed."
 
       - name: Verify PostgreSQL 17 backup and restore tools
         shell: bash
@@ -68,7 +86,7 @@ jobs:
 
           PG17="/usr/lib/postgresql/17/bin"
 
-          echo "STEP 3: PostgreSQL 17 version verification"
+          echo "STEP 5: PostgreSQL 17 version verification"
 
           for TOOL in psql pg_dump pg_restore pg_dumpall; do
 
